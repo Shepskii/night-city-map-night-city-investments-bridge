@@ -216,6 +216,24 @@ export function applyOurChanges(fresh, { pins = [], cats = {} } = {}) {
   return { ...state, cats: { ...(state.cats ?? {}), ...ourCats }, pins: next };
 }
 
+/** The key, on globalThis, of the chain both bridges put their writes of Night City Map's state on. */
+export const MAP_STATE_WRITES = 'nightCityMapStateWrites';
+
+/**
+ * Run `write` once every earlier write of Night City Map's state on this client has finished, failed or not. On v12 a
+ * world setting's value only changes here when the server replies, so a write that started sooner could still read the
+ * state as it was before the last save; one at a time, each write reads the state the last one left. The Night City
+ * Messenger bridge chains its writes on the same key.
+ * @param {() => any} write - reads the map's state, merges and saves
+ * @param {object} [holder] - where the chain is kept (globalThis; a plain object in tests)
+ * @returns {Promise} what `write` returns, or its failure; the chain itself carries on
+ */
+export function writeMapStateInTurn(write, holder = globalThis) {
+  const run = Promise.resolve(holder[MAP_STATE_WRITES]).catch(() => {}).then(write);
+  holder[MAP_STATE_WRITES] = run.catch(() => {});
+  return run;
+}
+
 /**
  * Compare the map's gigs with what we saw last time.
  * The first look (`known` is null) only records statuses, so gigs that were already finished
@@ -456,9 +474,11 @@ if (typeof Hooks !== 'undefined') {
         cats: made.cats, owners: game.settings.get(MODULE_ID, 'owners') !== false,
       });
       if (!out.changed && !made.changed) return;
-      // Read the map's state again and change only this bridge's entries in it, with nothing that waits in between, so a
-      // change the Messenger bridge (or the map) saved meanwhile is kept.
-      await game.settings.set(MAP_ID, 'state', applyOurChanges(game.settings.get(MAP_ID, 'state'), { pins: out.pins, cats: made.cats }));
+      // Wait for any other write of the map's state on this client (the Messenger bridge's too) to finish, then read the
+      // state again and change only this bridge's entries in it, with nothing that waits in between, so a change the
+      // Messenger bridge (or the map) saved meanwhile is kept.
+      await writeMapStateInTurn(() => game.settings.set(MAP_ID, 'state',
+        applyOurChanges(game.settings.get(MAP_ID, 'state'), { pins: out.pins, cats: made.cats })));
       if (made.changed) await game.settings.set(MODULE_ID, 'categories', made.made);
       if (out.changed) await game.settings.set(MODULE_ID, 'placed', out.placed);
     };

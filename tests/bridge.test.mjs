@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diffGigs, buildReport, findRunners, createBridge, syncPins, currentDistricts, ensureCategories, pinId, businessOfPin, forgetLost, lostToImport, applyOurChanges, CATEGORIES } from '../scripts/bridge-0.4.1.js';
+import { diffGigs, buildReport, findRunners, createBridge, syncPins, currentDistricts, ensureCategories, pinId, businessOfPin, forgetLost, lostToImport, applyOurChanges, writeMapStateInTurn, MAP_STATE_WRITES, CATEGORIES } from '../scripts/bridge-0.4.1.js';
 
 const gig = (id, status, extra = {}) => ({ id, status, title: `Gig ${id}`, client: 'Arasaka', reward: '1500 eb', ...extra });
 const quiet = { info() {}, error() {} };
@@ -366,6 +366,47 @@ test('a change saved by someone else since the pins were worked out survives; a 
   assert.deepEqual(saved.pins.map((p) => p.id), ['cnci_a', 'c1', 'cnci_b'], 'renamed in place, the closed one gone, the new one added');
   assert.equal(saved.pins[1].x, 0.5, 'where the GM moved it');
   assert.deepEqual(Object.keys(saved.cats), ['nci_player', 'nci_npc']);
+});
+
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test('a map write waits for the one before it to finish', async () => {
+  const holder = {};
+  const first = deferred();
+  const order = [];
+  const one = writeMapStateInTurn(() => { order.push('first starts'); return first.promise; }, holder);
+  const two = writeMapStateInTurn(() => { order.push('second starts'); }, holder);
+  await tick();
+  assert.deepEqual(order, ['first starts']);
+  first.resolve();
+  await Promise.all([one, two]);
+  assert.deepEqual(order, ['first starts', 'second starts']);
+});
+
+test('a failed map write fails for its caller, and the next write still runs', async () => {
+  const holder = {};
+  const failing = writeMapStateInTurn(() => { throw new Error('refused'); }, holder);
+  const next = writeMapStateInTurn(() => 'saved', holder);
+  await assert.rejects(failing, /refused/);
+  assert.equal(await next, 'saved');
+});
+
+test('map writes wait for those of the Messenger bridge, which shares the same chain', async () => {
+  const other = deferred();
+  const holder = { [MAP_STATE_WRITES]: other.promise };
+  assert.equal(MAP_STATE_WRITES, 'nightCityMapStateWrites', 'the key the Messenger bridge uses too');
+  let started = false;
+  const mine = writeMapStateInTurn(() => { started = true; }, holder);
+  await tick();
+  assert.equal(started, false);
+  other.reject(new Error('the other bridge failed to save'));
+  await mine;
+  assert.equal(started, true);
 });
 
 test('the owners and restore settings act on their own change, which also runs the first time a value is stored', async () => {
