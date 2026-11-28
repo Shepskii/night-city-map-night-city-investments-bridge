@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diffGigs, buildReport, findRunners, createBridge, syncPins, currentDistricts, ensureCategories, pinId, businessOfPin, forgetLost, lostToImport, applyOurChanges, writeMapStateInTurn, MAP_STATE_WRITES, CATEGORIES } from '../scripts/bridge-0.4.1.js';
+import { diffGigs, buildReport, findRunners, createBridge, syncPins, currentDistricts, ensureCategories, pinId, businessOfPin, forgetLost, lostToImport, applyOurChanges, writeMapStateInTurn, MAP_STATE_WRITES, CATEGORIES } from '../scripts/bridge-0.4.2.js';
 
 const gig = (id, status, extra = {}) => ({ id, status, title: `Gig ${id}`, client: 'Arasaka', reward: '1500 eb', ...extra });
 const quiet = { info() {}, error() {} };
@@ -416,7 +416,7 @@ test('the owners and restore settings act on their own change, which also runs t
   globalThis.Hooks = { once: (name, fn) => { once[name] = fn; }, on: () => {} };
   globalThis.game = { settings: { register: (mod, key, cfg) => { registered[key] = cfg; } } };
   try {
-    await import(`../scripts/bridge-0.4.1.js?wiring=${Date.now()}`);
+    await import(`../scripts/bridge-0.4.2.js?wiring=${Date.now()}`);
     once.init();
     assert.equal(typeof registered.restore.onChange, 'function', 'not an updateSetting hook, which misses a setting\'s first save');
     assert.equal(typeof registered.owners.onChange, 'function');
