@@ -190,6 +190,33 @@ export function syncPins({ pins, placed, businesses, districts, cats = {}, owner
 }
 
 /**
+ * The map's state with this bridge's changes in it, and nothing else changed. The map keeps everything in one setting,
+ * which the Night City Messenger bridge writes too, so the state is read just before saving and only this bridge's own
+ * entries are taken from `ours`: its pins (by business, so a renamed one stays in its place) and its two categories.
+ * Everything else, the map's own data, the GM's pins and categories, and the Messenger bridge's markets, is as read.
+ * @param {object} fresh - the map's state, read just now
+ * @param {{pins: object[], cats: object}} ours - this bridge's pins as they should be, and the categories with ours in them
+ * @returns {object}
+ */
+export function applyOurChanges(fresh, { pins = [], cats = {} } = {}) {
+  const state = fresh ?? {};
+  // Only this bridge's pins are taken from `ours`: any others in it are as they were when it was worked out.
+  const wanted = new Map(pins.map((p) => [businessOfPin(p.id), p]).filter(([business]) => business !== null));
+  const next = [];
+  for (const pin of state.pins ?? []) {
+    const business = businessOfPin(pin.id);
+    if (business === null) next.push(pin);
+    else if (wanted.has(business)) {
+      next.push(wanted.get(business));
+      wanted.delete(business);
+    }
+  }
+  next.push(...wanted.values());
+  const ourCats = Object.fromEntries(Object.keys(CATEGORIES).filter((key) => key in cats).map((key) => [key, cats[key]]));
+  return { ...state, cats: { ...(state.cats ?? {}), ...ourCats }, pins: next };
+}
+
+/**
  * Compare the map's gigs with what we saw last time.
  * The first look (`known` is null) only records statuses, so gigs that were already finished
  * before the bridge started are never reported. A gig that is already done or failed and changes
@@ -429,7 +456,9 @@ if (typeof Hooks !== 'undefined') {
         cats: made.cats, owners: game.settings.get(MODULE_ID, 'owners') !== false,
       });
       if (!out.changed && !made.changed) return;
-      await game.settings.set(MAP_ID, 'state', { ...state, cats: made.cats, pins: out.pins });
+      // Read the map's state again and change only this bridge's entries in it, with nothing that waits in between, so a
+      // change the Messenger bridge (or the map) saved meanwhile is kept.
+      await game.settings.set(MAP_ID, 'state', applyOurChanges(game.settings.get(MAP_ID, 'state'), { pins: out.pins, cats: made.cats }));
       if (made.changed) await game.settings.set(MODULE_ID, 'categories', made.made);
       if (out.changed) await game.settings.set(MODULE_ID, 'placed', out.placed);
     };

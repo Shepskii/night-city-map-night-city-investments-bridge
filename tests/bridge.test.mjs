@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diffGigs, buildReport, findRunners, createBridge, syncPins, currentDistricts, ensureCategories, pinId, businessOfPin, forgetLost, lostToImport } from '../scripts/bridge-0.4.1.js';
+import { diffGigs, buildReport, findRunners, createBridge, syncPins, currentDistricts, ensureCategories, pinId, businessOfPin, forgetLost, lostToImport, applyOurChanges, CATEGORIES } from '../scripts/bridge-0.4.1.js';
 
 const gig = (id, status, extra = {}) => ({ id, status, title: `Gig ${id}`, client: 'Arasaka', reward: '1500 eb', ...extra });
 const quiet = { info() {}, error() {} };
@@ -330,6 +330,42 @@ test('pins lost to an import or a reset come back; one the GM deletes does not',
   // Forgotten, it is placed again at the next sync.
   const again = withCats([shop('a')], [], out.placed);
   assert.deepEqual(again.pins.map((p) => p.id), ['cnci_a']);
+});
+
+// ── Safe map writes: only this bridge's own entries change ─────────────────────────────────────────────────
+
+test('saving pins keeps the Messenger bridge\'s markets, the map\'s own data, and the GM\'s pins and categories', () => {
+  const fresh = {
+    quests: [{ id: 'q1', status: 'active' }], geo: { on: false }, poi: { p1: { name: 'Afterlife' } },
+    markets: [{ id: 'm1', open: true }],
+    cats: { food: { ru: 'Food' }, nci_player: { ru: 'Our shops, renamed', color: '#000' } },
+    pins: [{ id: 'c1', name: 'GM pin' }, { id: 'cnci_a', name: 'Shop a', x: 0.2 }, { id: 'c2', name: 'Another' }],
+  };
+  const intended = {
+    pins: [{ id: 'cnci_a', name: 'Shop a (SHA)', x: 0.2 }, { id: 'cnci_b', name: 'Shop b' }],
+    cats: { nci_player: { ru: 'Our shops, renamed', color: '#000' }, nci_npc: { ...CATEGORIES.nci_npc } },
+  };
+  const out = applyOurChanges(fresh, intended);
+  assert.deepEqual(out.markets, [{ id: 'm1', open: true }], 'the Messenger bridge\'s');
+  assert.deepEqual([out.quests, out.geo, out.poi], [fresh.quests, fresh.geo, fresh.poi], 'the map\'s own');
+  assert.deepEqual(out.pins, [{ id: 'c1', name: 'GM pin' }, { id: 'cnci_a', name: 'Shop a (SHA)', x: 0.2 }, { id: 'c2', name: 'Another' }, { id: 'cnci_b', name: 'Shop b' }]);
+  assert.deepEqual(out.cats, { food: { ru: 'Food' }, nci_player: { ru: 'Our shops, renamed', color: '#000' }, nci_npc: CATEGORIES.nci_npc });
+  assert.deepEqual(fresh.pins.map((p) => p.id), ['c1', 'cnci_a', 'c2'], 'what was read is left alone');
+});
+
+test('a change saved by someone else since the pins were worked out survives; a closed business\'s pin still goes', () => {
+  const read = { quests: [{ id: 'q1', status: 'active' }], markets: [], pins: [{ id: 'nci_a', name: 'Shop a', x: 0.9 }, { id: 'cnci_gone', name: 'Closed' }, { id: 'c1', x: 0.1 }] };
+  const placed = { a: { name: 'Shop a', desc: 'Ripperdoc clinic · Side business · Upstairs', district: 'watson', who: '', cat: false }, gone: { name: 'Closed', desc: '', district: 'watson', who: '', cat: false } };
+  const made = ensureCategories(read.cats ?? {}, []);
+  const out = syncPins({ pins: read.pins, placed, businesses: [shop('a'), shop('b')], districts: DISTRICTS, cats: made.cats });
+  // Meanwhile the Messenger bridge opened a market, the map closed a gig, and the GM moved their own pin.
+  const latest = { quests: [{ id: 'q1', status: 'done' }], markets: [{ id: 'm1' }], pins: [{ id: 'nci_a', name: 'Shop a', x: 0.9 }, { id: 'cnci_gone', name: 'Closed' }, { id: 'c1', x: 0.5 }] };
+  const saved = applyOurChanges(latest, { pins: out.pins, cats: made.cats });
+  assert.deepEqual(saved.markets, [{ id: 'm1' }]);
+  assert.deepEqual(saved.quests, [{ id: 'q1', status: 'done' }]);
+  assert.deepEqual(saved.pins.map((p) => p.id), ['cnci_a', 'c1', 'cnci_b'], 'renamed in place, the closed one gone, the new one added');
+  assert.equal(saved.pins[1].x, 0.5, 'where the GM moved it');
+  assert.deepEqual(Object.keys(saved.cats), ['nci_player', 'nci_npc']);
 });
 
 test('the owners and restore settings act on their own change, which also runs the first time a value is stored', async () => {
